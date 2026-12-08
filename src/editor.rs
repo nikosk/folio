@@ -386,6 +386,17 @@ impl Engine {
         }
     }
 
+    /// Whether a part shows its Markdown source: the edited block, or the
+    /// edited cell of a table (which keeps its grid). Source text has no
+    /// link ids, so links there are read from the text itself.
+    pub fn shows_source(&self, block: usize, part: usize) -> bool {
+        match &self.doc.blocks[block].kind {
+            Kind::Source { style, .. } => !matches!(style, SrcStyle::Code { .. }),
+            Kind::Table { .. } => self.ed.active.as_ref().is_some_and(|a| a.idx == block && a.cell == Some(part)),
+            _ => false,
+        }
+    }
+
     pub fn in_table(&self) -> bool {
         self.active_cell().is_some()
     }
@@ -1565,6 +1576,25 @@ mod tests {
         let third = src.find("third").unwrap();
         assert_eq!(at(&mut e, third).as_deref(), Some("https://third.example"));
         assert_eq!(at(&mut e, src.find("And").unwrap()), None);
+    }
+
+    #[test]
+    fn links_in_the_edited_table_cell() {
+        let src = "[top](https://top.example)\n\n| a | b |\n|---|---|\n| [one](https://one.example) | [two](https://two.example) |\n";
+        let mut e = engine(src);
+        let at = |e: &mut Engine, off: usize| {
+            e.ensure(0.0, 600.0);
+            let (x, y, h) = e.caret_rect(e.off_to_pos(off)).unwrap();
+            e.link_at(x + 1.0, y + h / 2.0)
+        };
+        let two = src.find("two]").unwrap() + 1;
+        assert_eq!(at(&mut e, two).as_deref(), Some("https://two.example"));
+        e.set_caret(two, false, true);
+        assert!(e.in_table());
+        assert_eq!(at(&mut e, two).as_deref(), Some("https://two.example"));
+        assert_eq!(at(&mut e, src.find("//two").unwrap()).as_deref(), Some("https://two.example"));
+        // Other cells stay rendered and keep their links.
+        assert_eq!(at(&mut e, src.find("one]").unwrap() + 1).as_deref(), Some("https://one.example"));
     }
 
     #[test]

@@ -933,14 +933,10 @@ impl Engine {
         if !inside {
             return None;
         }
-        let b = &self.doc.blocks[pos.block];
-        if let Kind::Source { rich, style } = &b.kind {
-            return match style {
-                SrcStyle::Code { .. } => None,
-                _ => crate::doc::source_link_at(&rich.text, pos.idx),
-            };
+        let rich = self.doc.blocks[pos.block].part_rich(pos.part)?;
+        if self.shows_source(pos.block, pos.part) {
+            return crate::doc::source_link_at(&rich.text, pos.idx);
         }
-        let rich = b.part_rich(pos.part)?;
         let sp = rich.span_at(pos.idx, st::LINK)?;
         self.doc.links.get(sp.link as usize).cloned()
     }

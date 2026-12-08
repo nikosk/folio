@@ -237,7 +237,14 @@ The agent's shell has no display. What works:
   outline with its button (or `gdbus call … org.gtk.Actions.Activate outline`
   on `/dev/folio/Folio/window/1`); the pointer must not touch the top-left
   hot corner; and window placement varies between runs, so a click can miss
-  (retry). Popovers are separate surfaces and don't appear in screenshots.
+  (retry); app actions can be triggered instead with `gdbus call --session
+  --dest dev.folio.Folio --object-path /dev/folio/Folio --method
+  org.gtk.Actions.Activate text-width "[<'wide'>]" '{}'`. Popovers are
+  separate surfaces and don't appear in window screenshots.
+- `FOLIO_MENU=1` opens the header menu and screenshots it instead of the
+  window (a popover's own `WidgetPaintable` draws nothing, so its parent
+  snapshots it as a child); `FOLIO_MAXIMIZE=1` maximizes the window first
+  (with `MON=2400x1100`, for the text widths).
 - `folio --render out.png --caret OFFSET FILE` renders with the source view of
   the block at OFFSET; `--spell` adds spell checking.
 - `FOLIO_SIDEBAR=files` and `FOLIO_QUICK=text` script the sidebar and go to

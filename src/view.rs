@@ -27,6 +27,8 @@ mod imp {
         pub eng: RefCell<Option<Engine>>,
         pub theme: RefCell<Theme>,
         pub zoom: Cell<f64>,
+        /// Text column limit in em (`None`: full width).
+        pub max_col: Cell<Option<f64>>,
         pub message: RefCell<String>,
         pub hadj: RefCell<Option<gtk::Adjustment>>,
         pub vadj: RefCell<Option<gtk::Adjustment>>,
@@ -67,6 +69,7 @@ mod imp {
                 eng: RefCell::new(None),
                 theme: RefCell::new(Theme::light()),
                 zoom: Cell::new(1.0),
+                max_col: Cell::new(None),
                 message: RefCell::new(String::new()),
                 hadj: RefCell::new(None),
                 vadj: RefCell::new(None),
@@ -237,6 +240,7 @@ impl DocView {
         };
         let theme = imp.theme.borrow().clone();
         let mut e = Engine::new(self.pango_context(), src, doc, base_dir, theme, imp.zoom.get());
+        e.set_max_col(imp.max_col.get());
         e.set_width(self.width().max(1) as f64);
         e.spell = imp.spell.get();
         // Keep already-decoded images across reloads.
@@ -343,6 +347,15 @@ impl DocView {
 
     pub fn zoom(&self) -> f64 {
         self.imp().zoom.get()
+    }
+
+    /// Limit the text column to `m` em, or fill the window with `None`.
+    pub fn set_max_col(&self, m: Option<f64>) {
+        if self.imp().max_col.replace(m) != m {
+            self.relayout(|e| {
+                e.set_max_col(m);
+            });
+        }
     }
 
     pub fn set_zoom(&self, z: f64) {

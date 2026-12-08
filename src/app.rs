@@ -53,6 +53,8 @@ struct State {
     spell: Cell<bool>,
     /// Show hidden files in the files sidebar and go to file.
     hidden: Cell<bool>,
+    /// Text column width: "narrow", "wide" or "full".
+    text_width: RefCell<String>,
     css: gtk::CssProvider,
     windows: RefCell<Vec<Weak<Win>>>,
     gsettings: RefCell<Option<gio::Settings>>,
@@ -68,6 +70,15 @@ fn state() -> Rc<State> {
 
 fn theme() -> Theme {
     if state().dark.get() { Theme::dark() } else { Theme::light() }
+}
+
+/// Text width choices: name, label and column limit in em.
+const TEXT_WIDTHS: [(&str, &str, Option<f64>); 3] =
+    [("narrow", "Narrow", Some(crate::layout::MAX_COL_EM)), ("wide", "Wide", Some(64.0)), ("full", "Full", None)];
+
+fn text_width_em() -> Option<f64> {
+    let name = state().text_width.borrow().clone();
+    TEXT_WIDTHS.iter().find(|w| w.0 == name).and_then(|w| w.2)
 }
 
 /// Preferences kept between runs, as `key=value` lines in
@@ -87,11 +98,12 @@ fn load_settings() -> Vec<(String, String)> {
 fn save_settings() {
     let st = state();
     let text = format!(
-        "spell={}\nsidebar={}\nside_page={}\nshow_hidden={}\n",
+        "spell={}\nsidebar={}\nside_page={}\nshow_hidden={}\ntext_width={}\n",
         st.spell.get(),
         st.sidebar.get(),
         st.side_page.borrow(),
-        st.hidden.get()
+        st.hidden.get(),
+        st.text_width.borrow()
     );
     if let Some(f) = settings_file() {
         let _ = std::fs::create_dir_all(f.parent().unwrap_or(&f)).and_then(|_| std::fs::write(&f, text));
@@ -160,6 +172,9 @@ fn startup(app: &gtk::Application) {
         side_page: RefCell::new(get("side_page").filter(|p| *p == "files").unwrap_or("outline").into()),
         spell: Cell::new(get("spell") != Some("false")),
         hidden: Cell::new(get("show_hidden") == Some("true")),
+        text_width: RefCell::new(
+            get("text_width").filter(|v| TEXT_WIDTHS.iter().any(|w| w.0 == *v)).unwrap_or("full").into(),
+        ),
         css,
         windows: RefCell::new(Vec::new()),
         gsettings: RefCell::new(settings),
@@ -210,6 +225,25 @@ fn startup(app: &gtk::Application) {
         }
     });
     app.add_action(&hidden);
+    let width = gio::SimpleAction::new_stateful(
+        "text-width",
+        Some(glib::VariantTy::STRING),
+        &state().text_width.borrow().to_variant(),
+    );
+    width.connect_activate(|a, v| {
+        let Some(name) = v.and_then(|v| v.get::<String>()) else { return };
+        if *state().text_width.borrow() == name {
+            return;
+        }
+        *state().text_width.borrow_mut() = name.clone();
+        save_settings();
+        a.set_state(&name.to_variant());
+        let m = text_width_em();
+        for w in state().windows.borrow().iter().filter_map(Weak::upgrade) {
+            w.view.set_max_col(m);
+        }
+    });
+    app.add_action(&width);
 
     for (action, accels) in [
         ("app.quit", &["<Ctrl>q"][..]),
@@ -256,6 +290,7 @@ struct Win {
     /// Set once the user chose to close despite unsaved changes.
     closing: Cell<bool>,
     side_btn: gtk::ToggleButton,
+    menu_btn: gtk::MenuButton,
     side_stack: gtk::Stack,
     outline_list: gtk::ListBox,
     files: Rc<FileTree>,
@@ -300,11 +335,32 @@ impl Win {
         options.append(Some("Check Spelling"), Some("app.spell"));
         options.append(Some("Show Hidden Files"), Some("app.show-hidden"));
         file_menu.append_section(None, &options);
+        let width_item = gio::MenuItem::new(None, None);
+        width_item.set_attribute_value("custom", Some(&"text-width".to_variant()));
+        let width_section = gio::Menu::new();
+        width_section.append_item(&width_item);
+        file_menu.append_section(Some("Text Width"), &width_section);
         let menu_btn = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .tooltip_text("File")
             .menu_model(&file_menu)
             .build();
+        // Text width: three linked toggle buttons, kept in step with the
+        // stateful `app.text-width` action through their action targets.
+        let width_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        width_box.add_css_class("linked");
+        width_box.add_css_class("text-width");
+        width_box.set_homogeneous(true);
+        for (name, label, _) in TEXT_WIDTHS {
+            let b = gtk::ToggleButton::with_label(label);
+            b.set_action_name(Some("app.text-width"));
+            b.set_action_target_value(Some(&name.to_variant()));
+            b.set_hexpand(true);
+            width_box.append(&b);
+        }
+        if let Some(pop) = menu_btn.popover().and_downcast::<gtk::PopoverMenu>() {
+            pop.add_child(&width_box, "text-width");
+        }
         header.pack_start(&menu_btn);
         let new = gtk::Button::from_icon_name("document-new-symbolic");
         new.set_tooltip_text(Some("New (Ctrl+N)"));
@@ -443,6 +499,7 @@ impl Win {
             reload_timer: RefCell::new(None),
             closing: Cell::new(false),
             side_btn,
+            menu_btn,
             side_stack,
             outline_list,
             files: FileTree::new(
@@ -482,6 +539,7 @@ impl Win {
         });
         w.side_stack.add_titled(&w.files.widget, Some("files"), "Files");
         w.files.set_show_hidden(state().hidden.get());
+        w.view.set_max_col(text_width_em());
         overlay.add_overlay(&w.quick.widget);
         state().windows.borrow_mut().push(Rc::downgrade(&w));
         w.setup_actions();
@@ -551,16 +609,34 @@ impl Win {
                 w.quick.show(w.root.borrow().clone(), state().hidden.get());
                 w.quick.entry.set_text(&q);
             }
+            if std::env::var_os("FOLIO_MAXIMIZE").is_some() {
+                w.win.maximize();
+            }
+            // Open the main menu and capture it (a popover is its own surface).
+            let menu = std::env::var_os("FOLIO_MENU").is_some();
+            if menu {
+                w.menu_btn.popup();
+            }
             glib::timeout_add_local_once(Duration::from_millis(400), move || {
-                let paintable = gtk::WidgetPaintable::new(Some(&w.win));
+                let target: gtk::Widget = match w.menu_btn.popover() {
+                    Some(p) if menu => p.first_child().unwrap_or_else(|| p.upcast()),
+                    _ => w.win.clone().upcast(),
+                };
                 let snap = gtk::Snapshot::new();
-                paintable.snapshot(&snap, w.win.width() as f64, w.win.height() as f64);
-                let renderer = w.win.renderer();
+                match target.parent() {
+                    // A popover's paintable draws nothing; its parent can
+                    // snapshot it as a child instead.
+                    Some(p) if menu => p.snapshot_child(&target, &snap),
+                    _ => gtk::WidgetPaintable::new(Some(&target)).snapshot(&snap, target.width() as f64, target.height() as f64),
+                }
+                let renderer = target.native().and_then(|n| n.renderer());
                 if let (Some(node), Some(r)) = (snap.to_node(), renderer) {
                     let tex = r.render_texture(&node, None);
                     if let Err(e) = tex.save_to_png(&out) {
                         eprintln!("screenshot failed: {e}");
                     }
+                } else {
+                    eprintln!("screenshot failed: nothing to draw");
                 }
                 std::process::exit(0);
             });

@@ -69,8 +69,11 @@ cargo build --release
   Hunspell/Aspell dictionaries for your language. Code, links, math, paths
   and acronyms are skipped. Right-click a marked word for suggestions,
   "Add to Dictionary" or "Ignore". Without libenchant it is simply off.
-- Spell checking, hidden files and the sidebar's state are remembered in
-  `~/.config/folio/settings`.
+- Text width (header menu): Narrow (about 90 characters a line), Wide
+  (about 125) or Full (the window, less small margins; the default). Widths
+  scale with zoom.
+- Spell checking, hidden files, text width and the sidebar's state are
+  remembered in `~/.config/folio/settings`.
 - Input goes through the GTK input method, so IME, compose and dead keys work.
 - The header menu (left) opens files, copies the current file's path, shows
   it in the file manager, or opens it in another app (the system's "Open

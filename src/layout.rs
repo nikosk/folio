@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 const SCALE: f64 = pango::SCALE as f64;
 const BASE_PX: f64 = 16.0;
-const MAX_COL_EM: f64 = 46.0;
+/// The default text column limit, about 90 characters of body text.
+pub const MAX_COL_EM: f64 = 46.0;
 
 fn pu(px: f64) -> i32 {
     (px * SCALE).round() as i32
@@ -227,6 +228,8 @@ pub struct Engine {
     zoom: f64,
     fonts: Fonts,
     width: f64,
+    /// Text column limit in em; `None` fills the window (less margins).
+    max_col_em: Option<f64>,
     cache: Vec<Option<Laid>>,
     n_cached: usize,
     h: Vec<f64>,
@@ -268,6 +271,7 @@ impl Engine {
             zoom,
             fonts: Fonts { em: BASE_PX * zoom },
             width: 800.0,
+            max_col_em: Some(MAX_COL_EM),
             cache: (0..n).map(|_| None).collect(),
             n_cached: 0,
             h: vec![0.0; n],
@@ -309,7 +313,8 @@ impl Engine {
 
     fn col_w(&self) -> f64 {
         let side = (0.06 * self.width).max(1.25 * self.em());
-        (self.width - 2.0 * side).min(MAX_COL_EM * self.em()).max(10.0 * self.em())
+        let w = self.width - 2.0 * side;
+        self.max_col_em.map_or(w, |m| w.min(m * self.em())).max(10.0 * self.em())
     }
 
     fn x0(&self) -> f64 {
@@ -430,6 +435,18 @@ impl Engine {
         }
         let old_col = self.col_w();
         self.width = w;
+        if (self.col_w() - old_col).abs() < 0.5 {
+            return false;
+        }
+        self.invalidate(true);
+        true
+    }
+
+    /// Set the text column limit (see `max_col_em`). Returns true if the
+    /// column width changed (layouts invalidated).
+    pub fn set_max_col(&mut self, m: Option<f64>) -> bool {
+        let old_col = self.col_w();
+        self.max_col_em = m;
         if (self.col_w() - old_col).abs() < 0.5 {
             return false;
         }

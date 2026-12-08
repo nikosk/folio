@@ -441,6 +441,16 @@ pub fn source_kind(text: &str, like: &Kind) -> Kind {
     Kind::Source { rich, style }
 }
 
+/// The URL of the link at `idx` in a block's Markdown source (the edited
+/// block's view), counting its `](url)` syntax as part of the link. The
+/// source view's spans carry no link ids, so this parses the text instead.
+pub fn source_link_at(text: &str, idx: usize) -> Option<String> {
+    Parser::new_ext(text, opts()).into_offset_iter().find_map(|(ev, r)| match ev {
+        Event::Start(Tag::Link { dest_url, .. }) if r.contains(&idx) => Some(dest_url.to_string()),
+        _ => None,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Leaf {
     Para,

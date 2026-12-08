@@ -1546,6 +1546,28 @@ mod tests {
     }
 
     #[test]
+    fn links_in_the_edited_block() {
+        let src = "See [first](https://first.example) here.\n\nAnd [second](https://second.example) and <https://third.example>.\n";
+        let mut e = engine(src);
+        let at = |e: &mut Engine, off: usize| {
+            e.ensure(0.0, 600.0);
+            let (x, y, h) = e.caret_rect(e.off_to_pos(off)).unwrap();
+            e.link_at(x + 1.0, y + h / 2.0)
+        };
+        let second = src.find("second]").unwrap() + 2;
+        assert_eq!(at(&mut e, second).as_deref(), Some("https://second.example"));
+        // Editing the second paragraph shows its source; links there must
+        // still open their own URL, not the document's first.
+        e.set_caret(second, false, true);
+        assert_eq!(at(&mut e, second).as_deref(), Some("https://second.example"));
+        let url = src.find("//second").unwrap();
+        assert_eq!(at(&mut e, url).as_deref(), Some("https://second.example"), "the dimmed URL is part of the link");
+        let third = src.find("third").unwrap();
+        assert_eq!(at(&mut e, third).as_deref(), Some("https://third.example"));
+        assert_eq!(at(&mut e, src.find("And").unwrap()), None);
+    }
+
+    #[test]
     fn find_and_replace() {
         let src = "Foo and **foo** here, `foo` too.\n\n- a foo item\n\nsplit a **b** c\n";
         let mut e = engine(src);

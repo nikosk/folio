@@ -13,7 +13,8 @@ existing features stay in `HANDOFF.md` ("Next steps").
 | **0.6.1** (released) | Fix: Ctrl+click on a link in the block being edited opened the document's first link |
 | **0.6.2** (released) | Fix: the same for links in the table cell being edited |
 | **0.6.3** (released) | Text width setting: Narrow, Wide or Full (default) |
-| **0.6.4** | Speed: large code blocks laid out in chunks; benchmarks for typing in a code block and for resizing (see "Speed work") |
+| **0.6.4** (released) | Recent files: header menu, go to file, empty windows |
+| **0.6.5** | Speed: large code blocks laid out in chunks; benchmarks for typing in a code block and for resizing (see "Speed work") |
 | **0.7** | Change tracking (see below); images visible while their block is edited; word count |
 | **0.8** | Export to HTML and PDF, printing; rich copy and paste |
 | Later, maybe | Focus and typewriter modes, wiki links with backlinks, custom themes, Mermaid drawn natively (see "Speed work") |
@@ -59,7 +60,7 @@ fit: it would replace GTK, which gives Folio input methods, clipboard,
 dialogs and accessibility, and it has no releases yet. Its notes on editing
 and resizing long Markdown led to these:
 
-1. **Large code blocks (0.6.4).** A code block is one Pango layout, and
+1. **Large code blocks (0.6.5).** A code block is one Pango layout, and
    Pango's line breaking rescans the rest of the text for every line
    (stack samples show `g_utf8_strlen` under `pango_layout_get_pixel_size`),
    so its cost grows with the square of the block. Measured with
@@ -72,7 +73,7 @@ and resizing long Markdown led to these:
    caret, selection and hit-testing carry over); a keystroke then re-lays
    out one chunk, and paint skips chunks off screen. Add typing in a
    1,000-line code block to `--bench`.
-2. **Resizing (0.6.4, measure first).** Rune's worst case was a live
+2. **Resizing (0.6.5, measure first).** Rune's worst case was a live
    resize: every frame shaped every paragraph again (16 ms at 50 KB). Its
    fix keeps the shaping and only breaks lines again at the new width.
    Folio re-lays out the blocks on screen on every width change and has

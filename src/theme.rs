@@ -176,7 +176,14 @@ window.folio .quick-open list {{ background: transparent; }}
 window.folio .quick-open row {{ padding: 5px 8px; border-radius: 6px; color: {fg}; }}
 window.folio .quick-open row:selected {{ background: {sel}; color: {fg}; }}
 window.folio .quick-open .name {{ font-weight: 600; }}
-window.folio .quick-open .dim {{ color: {muted}; font-size: 0.9em; }}",
+window.folio .quick-open .dim {{ color: {muted}; font-size: 0.9em; }}
+window.folio .recent-panel {{ padding: 8px; }}
+window.folio .recent-panel .recent-title {{ color: {muted}; font-weight: 700; font-size: 0.85em; margin: 0 8px 2px; }}
+window.folio .recent-panel list {{ background: transparent; }}
+window.folio .recent-panel row {{ padding: 6px 8px; border-radius: 6px; color: {fg}; }}
+window.folio .recent-panel row:hover {{ background: {sel}; }}
+window.folio .recent-panel .name {{ font-weight: 600; }}
+window.folio .recent-panel .dim {{ color: {muted}; font-size: 0.9em; }}",
             bg = hex(&self.bg),
             border = hex(&self.border),
             muted = hex(&self.muted),

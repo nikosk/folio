@@ -247,6 +247,11 @@ The agent's shell has no display. What works:
   (with `MON=2400x1100`, for the text widths).
 - `folio --render out.png --caret OFFSET FILE` renders with the source view of
   the block at OFFSET; `--spell` adds spell checking.
+- `FOLIO_RECENT=n` clicks row `n` of the recent files an empty untitled
+  window shows. After a real pointer click opens a file (that list or the
+  files sidebar), `FOLIO_SCREENSHOT` reports "nothing to draw" in the
+  headless session, though the file did open (check `~/.config/folio/recent`);
+  script such opens with the `FOLIO_*` hooks when a screenshot is needed.
 - `FOLIO_SIDEBAR=files` and `FOLIO_QUICK=text` script the sidebar and go to
   file in `FOLIO_SCREENSHOT` runs. Popovers (the right-click spelling menu)
   can't be screenshotted; `editor::tests::spelling_correction` covers it.

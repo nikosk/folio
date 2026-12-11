@@ -115,9 +115,33 @@ pub fn score(query: &str, path: &str) -> Option<i32> {
 }
 
 /// Indices of the best `n` matches, best first.
+#[cfg(test)]
 pub fn rank(files: &[String], query: &str, n: usize) -> Vec<usize> {
-    let mut v: Vec<(i32, usize)> = files.iter().enumerate().filter_map(|(i, f)| score(query, f).map(|s| (s, i))).collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0).then(files[a.1].cmp(&files[b.1])));
+    rank_by(files.len(), |i| &files[i], |_| Some(0), query, n)
+}
+
+/// Rank recent files and then project files together, as indexes into
+/// `recent` followed by `files`. Recent files lead: newest first with
+/// nothing typed, then with a small bonus. A recent file that is also a
+/// project file (same label) is listed once.
+fn rank_with_recent(recent: &[&str], files: &[String], q: &str, n: usize) -> Vec<usize> {
+    let nr = recent.len();
+    let dup: std::collections::HashSet<&str> = recent.iter().copied().collect();
+    let label = |i: usize| if i < nr { recent[i] } else { files[i - nr].as_str() };
+    let boost = |i: usize| match i < nr {
+        true if q.is_empty() => Some(1_000_000 - i as i32),
+        true => Some(48),
+        false => (!dup.contains(files[i - nr].as_str())).then_some(0),
+    };
+    rank_by(nr + files.len(), label, boost, q, n)
+}
+
+/// Rank `count` items named by `label`; `boost` adds to an item's score,
+/// or leaves it out with `None`.
+fn rank_by<'a>(count: usize, label: impl Fn(usize) -> &'a str, boost: impl Fn(usize) -> Option<i32>, query: &str, n: usize) -> Vec<usize> {
+    let mut v: Vec<(i32, usize)> =
+        (0..count).filter_map(|i| Some((score(query, label(i))? + boost(i)?, i))).collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0).then(label(a.1).cmp(label(b.1))));
     v.into_iter().take(n).map(|(_, i)| i).collect()
 }
 
@@ -543,8 +567,12 @@ pub struct QuickOpen {
     pub entry: gtk::SearchEntry,
     list: gtk::ListBox,
     root: RefCell<Option<PathBuf>>,
+    /// The project's files, relative to `root`.
     files: RefCell<Vec<String>>,
-    /// The files shown, in list order.
+    /// Recently opened files, newest first, with their labels (relative to
+    /// `root` when inside it). They come before the project's files.
+    recent: RefCell<Vec<(PathBuf, String)>>,
+    /// The items shown, in list order: indexes into `recent` then `files`.
     shown: RefCell<Vec<usize>>,
     on_open: OpenHandler,
     on_close: Rc<dyn Fn()>,
@@ -583,6 +611,7 @@ impl QuickOpen {
             list,
             root: RefCell::new(None),
             files: RefCell::new(Vec::new()),
+            recent: RefCell::new(Vec::new()),
             shown: RefCell::new(Vec::new()),
             on_open: Rc::new(on_open),
             on_close: Rc::new(on_close),
@@ -671,8 +700,19 @@ impl QuickOpen {
         self.widget.is_visible()
     }
 
-    /// Show it, listing the files below `root`.
-    pub fn show(self: &Rc<Self>, root: Option<PathBuf>, hidden: bool) {
+    /// Show it, listing `recent` files, then the files below `root`.
+    pub fn show(self: &Rc<Self>, root: Option<PathBuf>, hidden: bool, recent: &[PathBuf]) {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        *self.recent.borrow_mut() = recent
+            .iter()
+            .map(|p| {
+                let label = match root.as_ref().and_then(|r| p.strip_prefix(r).ok()) {
+                    Some(rel) => rel.to_string_lossy().into_owned(),
+                    None => crate::recent::tilde(p, home.as_deref()),
+                };
+                (p.clone(), label)
+            })
+            .collect();
         self.entry.set_text("");
         // Focus moves to the entry once it is mapped (see `setup`).
         self.widget.set_visible(true);
@@ -709,8 +749,10 @@ impl QuickOpen {
             let shown = self.shown.borrow();
             let files = self.files.borrow();
             let root = self.root.borrow();
+            let recent = self.recent.borrow();
             match (usize::try_from(i).ok().and_then(|i| shown.get(i)), root.as_ref()) {
-                (Some(&k), Some(root)) => root.join(&files[k]),
+                (Some(&k), _) if k < recent.len() => recent[k].0.clone(),
+                (Some(&k), Some(root)) => root.join(&files[k - recent.len()]),
                 _ => return,
             }
         };
@@ -723,12 +765,16 @@ impl QuickOpen {
             self.list.remove(&r);
         }
         let files = self.files.borrow();
-        let shown = rank(&files, &self.entry.text(), 50);
+        let recent = self.recent.borrow();
+        let nr = recent.len();
+        let labels: Vec<&str> = recent.iter().map(|r| r.1.as_str()).collect();
+        let label = |i: usize| if i < nr { labels[i] } else { files[i - nr].as_str() };
+        let shown = rank_with_recent(&labels, &files, &self.entry.text(), 50);
         for &k in &shown {
-            let f = &files[k];
+            let f = label(k);
             let (dir, name) = match f.rfind('/') {
                 Some(s) => (&f[..s], &f[s + 1..]),
-                None => ("", f.as_str()),
+                None => ("", f),
             };
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             let n = gtk::Label::builder().label(name).xalign(0.0).max_width_chars(40).ellipsize(gtk::pango::EllipsizeMode::End).build();
@@ -743,17 +789,24 @@ impl QuickOpen {
             d.add_css_class("dim");
             row.append(&n);
             row.append(&d);
+            if k < nr {
+                let icon = gtk::Image::from_icon_name("document-open-recent-symbolic");
+                icon.set_tooltip_text(Some("Recently opened"));
+                icon.add_css_class("dim");
+                row.append(&icon);
+            }
             self.list.append(&row);
         }
         if shown.is_empty() {
-            let msg = if self.root.borrow().is_none() { "Open or save a file first" } else { "No matching files" };
+            let msg = if self.root.borrow().is_none() && nr == 0 { "Open or save a file first" } else { "No matching files" };
             let l = gtk::Label::builder().label(msg).css_classes(["dim"]).margin_top(8).margin_bottom(8).build();
             self.list.set_placeholder(Some(&l));
         }
         if let Some(r) = self.list.row_at_index(0) {
             self.list.select_row(Some(&r));
         }
-        drop(files);
+        drop(labels);
+        drop((files, recent));
         *self.shown.borrow_mut() = shown;
     }
 }
@@ -775,6 +828,24 @@ mod tests {
         assert_eq!(top("dhan")[0], "docs/HANDOFF.md");
         assert!(top("xyz").is_empty());
         assert_eq!(top("").len(), 5);
+    }
+
+    #[test]
+    fn recent_files_lead_go_to_file() {
+        let files: Vec<String> = ["a.md", "notes.md", "docs/plan.md"].iter().map(|s| s.to_string()).collect();
+        let recent = ["docs/plan.md", "~/other/notes.md"];
+        let top = |q: &str| {
+            rank_with_recent(&recent, &files, q, 10)
+                .into_iter()
+                .map(|i| if i < recent.len() { recent[i] } else { files[i - recent.len()].as_str() })
+                .collect::<Vec<_>>()
+        };
+        // Nothing typed: recent first, newest first, and the project's
+        // docs/plan.md isn't listed again.
+        assert_eq!(top(""), ["docs/plan.md", "~/other/notes.md", "a.md", "notes.md"]);
+        // Typed: an equal match prefers the recent file.
+        assert_eq!(top("notes")[0], "~/other/notes.md");
+        assert_eq!(top("plan"), ["docs/plan.md"]);
     }
 
     #[test]

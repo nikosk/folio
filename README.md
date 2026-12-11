@@ -72,6 +72,9 @@ cargo build --release
 - Text width (header menu): Narrow (about 90 characters a line), Wide
   (about 125) or Full (the window, less small margins; the default). Widths
   scale with zoom.
+- Recent files: the header menu's "Recent" submenu lists the last ten;
+  go to file (`Ctrl+P`) shows them first, from any folder; an empty new
+  window lists them to click. Kept in `~/.config/folio/recent`.
 - Spell checking, hidden files, text width and the sidebar's state are
   remembered in `~/.config/folio/settings`.
 - Input goes through the GTK input method, so IME, compose and dead keys work.
@@ -210,6 +213,7 @@ scripts/headless-gnome.sh python3 -I scripts/drive.py /tmp/s.png FILE "click_at(
 | `src/diagram.rs` | Mermaid: SVG through `mermaid-svg`, size from its viewBox, rasterizing |
 | `src/files.rs` | Files sidebar (lazy GTK tree of the project folder) and go to file (folder walk, fuzzy ranking) |
 | `src/git.rs` | Git status for the files sidebar (`git status --porcelain`, parsed) |
+| `src/recent.rs` | Recent files: the list kept in `~/.config/folio/recent`, its menu labels |
 | `src/spell.rs` | Spell checking: libenchant via `dlopen`, word splitting, per-word cache |
 | `src/update.sh` | `folio --update` (embedded in the binary) |
 | `src/paint.rs` | Drawing backends: GTK snapshot (GPU) and Cairo (headless) |

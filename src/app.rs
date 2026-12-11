@@ -2,6 +2,7 @@
 
 use crate::doc::{self, Doc};
 use crate::files::{self, is_markdown, FileTree, QuickOpen};
+use crate::recent;
 use crate::theme::Theme;
 use crate::view::DocView;
 use gtk::gdk;
@@ -55,6 +56,9 @@ struct State {
     hidden: Cell<bool>,
     /// Text column width: "narrow", "wide" or "full".
     text_width: RefCell<String>,
+    /// Recently opened files, newest first (see `recent.rs`).
+    recent: RefCell<Vec<PathBuf>>,
+    recent_menu: gio::Menu,
     css: gtk::CssProvider,
     windows: RefCell<Vec<Weak<Win>>>,
     gsettings: RefCell<Option<gio::Settings>>,
@@ -81,13 +85,79 @@ fn text_width_em() -> Option<f64> {
     TEXT_WIDTHS.iter().find(|w| w.0 == name).and_then(|w| w.2)
 }
 
-/// Preferences kept between runs, as `key=value` lines in
-/// `~/.config/folio/settings`.
-fn settings_file() -> Option<PathBuf> {
+/// A file in `~/.config/folio`.
+fn config_file(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("folio").join("settings"))
+    Some(base.join("folio").join(name))
+}
+
+/// Preferences kept between runs, as `key=value` lines in
+/// `~/.config/folio/settings`.
+fn settings_file() -> Option<PathBuf> {
+    config_file("settings")
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Recent files that still exist, newest first, leaving out `except`.
+fn recent_files(except: Option<&Path>) -> Vec<PathBuf> {
+    state().recent.borrow().iter().filter(|p| Some(p.as_path()) != except && p.is_file()).cloned().collect()
+}
+
+/// Record a change to the recent files: save them and update the menu
+/// and the empty windows' lists.
+fn recent_changed() {
+    let st = state();
+    if let Some(f) = config_file("recent") {
+        let text = recent::format(&st.recent.borrow());
+        let _ = std::fs::create_dir_all(f.parent().unwrap_or(&f)).and_then(|_| std::fs::write(&f, text));
+    }
+    rebuild_recent_menu();
+    for w in st.windows.borrow().iter().filter_map(Weak::upgrade) {
+        w.refresh_recent_panel();
+    }
+}
+
+fn add_recent(path: &Path) {
+    if recent::push(&mut state().recent.borrow_mut(), path) {
+        recent_changed();
+    }
+}
+
+fn remove_recent(path: &Path) {
+    let st = state();
+    let n = st.recent.borrow().len();
+    st.recent.borrow_mut().retain(|p| p != path);
+    if st.recent.borrow().len() != n {
+        recent_changed();
+    }
+}
+
+/// The header menu's "Recent" submenu, shared by all windows.
+fn rebuild_recent_menu() {
+    let menu = &state().recent_menu;
+    menu.remove_all();
+    let files: Vec<PathBuf> = recent_files(None).into_iter().take(recent::SHOW).collect();
+    let items = gio::Menu::new();
+    if files.is_empty() {
+        // An item without an action shows greyed out.
+        items.append(Some("No Recent Files"), None);
+    }
+    for (p, label) in files.iter().zip(recent::labels(&files, home().as_deref())) {
+        let item = gio::MenuItem::new(Some(&label.replace('_', "__")), None);
+        item.set_action_and_target_value(Some("win.open-recent"), Some(&p.to_string_lossy().to_variant()));
+        items.append_item(&item);
+    }
+    menu.append_section(None, &items);
+    if !files.is_empty() {
+        let clear = gio::Menu::new();
+        clear.append(Some("Clear Recent Files"), Some("app.clear-recent"));
+        menu.append_section(None, &clear);
+    }
 }
 
 fn load_settings() -> Vec<(String, String)> {
@@ -175,6 +245,10 @@ fn startup(app: &gtk::Application) {
         text_width: RefCell::new(
             get("text_width").filter(|v| TEXT_WIDTHS.iter().any(|w| w.0 == *v)).unwrap_or("full").into(),
         ),
+        recent: RefCell::new(recent::parse(
+            &config_file("recent").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default(),
+        )),
+        recent_menu: gio::Menu::new(),
         css,
         windows: RefCell::new(Vec::new()),
         gsettings: RefCell::new(settings),
@@ -244,6 +318,13 @@ fn startup(app: &gtk::Application) {
         }
     });
     app.add_action(&width);
+    let clear = gio::SimpleAction::new("clear-recent", None);
+    clear.connect_activate(|_, _| {
+        state().recent.borrow_mut().clear();
+        recent_changed();
+    });
+    app.add_action(&clear);
+    rebuild_recent_menu();
 
     for (action, accels) in [
         ("app.quit", &["<Ctrl>q"][..]),
@@ -291,6 +372,10 @@ struct Win {
     closing: Cell<bool>,
     side_btn: gtk::ToggleButton,
     menu_btn: gtk::MenuButton,
+    /// Recent files, shown over an empty untitled document.
+    recent_panel: gtk::Box,
+    recent_list: gtk::ListBox,
+    recent_shown: RefCell<Vec<PathBuf>>,
     side_stack: gtk::Stack,
     outline_list: gtk::ListBox,
     files: Rc<FileTree>,
@@ -326,6 +411,7 @@ impl Win {
         let file_menu = gio::Menu::new();
         file_menu.append(Some("Open…"), Some("win.open"));
         file_menu.append(Some("Go to File…"), Some("win.quick-open"));
+        file_menu.append_submenu(Some("Recent"), &state().recent_menu);
         let this_file = gio::Menu::new();
         this_file.append(Some("Copy Path"), Some("win.copy-path"));
         this_file.append(Some("Show in Files"), Some("win.show-in-files"));
@@ -470,13 +556,33 @@ impl Win {
         side_btn.bind_property("active", &outline_rev, "reveal-child").sync_create().build();
         let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         hbox.append(&outline_rev);
-        hbox.append(&scroller);
+        // The document area, with the recent files over an empty window.
+        let doc_overlay = gtk::Overlay::new();
+        doc_overlay.set_child(Some(&scroller));
+        doc_overlay.set_hexpand(true);
+        hbox.append(&doc_overlay);
         scroller.set_hexpand(true);
         let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
         vbox.append(&search);
         vbox.append(&hbox);
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&vbox));
+        let recent_list = gtk::ListBox::new();
+        recent_list.set_selection_mode(gtk::SelectionMode::None);
+        recent_list.set_activate_on_single_click(true);
+        let recent_title = gtk::Label::builder().label("Recent Files").xalign(0.0).css_classes(["recent-title"]).build();
+        let recent_panel = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .width_request(460)
+            .visible(false)
+            .css_classes(["recent-panel"])
+            .build();
+        recent_panel.append(&recent_title);
+        recent_panel.append(&recent_list);
+        doc_overlay.add_overlay(&recent_panel);
         win.set_titlebar(Some(&header));
         win.set_child(Some(&overlay));
         view.set_theme(theme());
@@ -500,6 +606,9 @@ impl Win {
             closing: Cell::new(false),
             side_btn,
             menu_btn,
+            recent_panel,
+            recent_list,
+            recent_shown: RefCell::new(Vec::new()),
             side_stack,
             outline_list,
             files: FileTree::new(
@@ -548,6 +657,18 @@ impl Win {
         w.setup_links();
         w.setup_editing();
         w.setup_outline();
+        let weak = Rc::downgrade(&w);
+        w.recent_list.connect_row_activated(move |_, row| {
+            let Some(w) = weak.upgrade() else { return };
+            let p = w.recent_shown.borrow().get(row.index() as usize).cloned();
+            // Open after the click is handled: opening hides this list.
+            if let Some(p) = p {
+                glib::idle_add_local_once(move || {
+                    w.open(p, true);
+                    w.view.grab_focus();
+                });
+            }
+        });
         // The window owns the Rc through this handler and drops it on close.
         let keep = RefCell::new(Some(w.clone()));
         w.win.connect_destroy(move |_| {
@@ -558,6 +679,7 @@ impl Win {
             None => {
                 w.view.set_empty();
                 w.update_titles();
+                w.refresh_recent_panel();
                 // Untitled: browse the working directory, unless that is
                 // just the home folder (launched from the desktop).
                 let cwd = std::env::current_dir().ok().filter(|d| Some(d.as_os_str()) != std::env::var_os("HOME").as_deref() && d.parent().is_some());
@@ -605,8 +727,12 @@ impl Win {
             if let Ok(p) = std::env::var("FOLIO_OPEN") {
                 w.open(PathBuf::from(p), true);
             }
+            // Same as clicking a row of the empty window's recent files.
+            if let Some(r) = std::env::var("FOLIO_RECENT").ok().and_then(|i| i.parse().ok()).and_then(|i| w.recent_list.row_at_index(i)) {
+                r.activate();
+            }
             if let Ok(q) = std::env::var("FOLIO_QUICK") {
-                w.quick.show(w.root.borrow().clone(), state().hidden.get());
+                w.quick.show(w.root.borrow().clone(), state().hidden.get(), &recent_files(w.path.borrow().as_deref()));
                 w.quick.entry.set_text(&q);
             }
             if std::env::var_os("FOLIO_MAXIMIZE").is_some() {
@@ -656,6 +782,14 @@ impl Win {
 
     fn setup_actions(self: &Rc<Self>) {
         self.action("open", |w| w.open_dialog());
+        let open_recent = gio::SimpleAction::new("open-recent", Some(glib::VariantTy::STRING));
+        let weak = Rc::downgrade(self);
+        open_recent.connect_activate(move |_, v| {
+            if let (Some(w), Some(p)) = (weak.upgrade(), v.and_then(|v| v.get::<String>())) {
+                w.open(PathBuf::from(p), true);
+            }
+        });
+        self.win.add_action(&open_recent);
         self.action("save", |w| w.save(|_| {}));
         self.action("save-as", |w| w.save_as(|_| {}));
         self.action("close", |w| w.win.close());
@@ -692,7 +826,7 @@ impl Win {
             if w.quick.is_open() {
                 w.quick.hide();
             } else {
-                w.quick.show(w.root.borrow().clone(), state().hidden.get());
+                w.quick.show(w.root.borrow().clone(), state().hidden.get(), &recent_files(w.path.borrow().as_deref()));
             }
         });
         self.action("back", |w| {
@@ -900,6 +1034,7 @@ impl Win {
         let (src, doc) = match load(&path) {
             Ok(d) => d,
             Err(e) => {
+                remove_recent(&path);
                 let msg = format!("Could not open {}\n{e}", path.display());
                 if self.view.has_doc() {
                     gtk::AlertDialog::builder().message("Could not open file").detail(msg).build().show(Some(&self.win));
@@ -923,6 +1058,8 @@ impl Win {
         self.update_titles();
         self.watch(&path);
         self.refresh_search();
+        add_recent(&path);
+        self.refresh_recent_panel();
     }
 
     fn reload(self: &Rc<Self>) {
@@ -1110,6 +1247,7 @@ impl Win {
                 w.update_titles();
                 w.refresh_search();
                 w.refresh_outline();
+                w.refresh_recent_panel();
             }
         });
         let weak = Rc::downgrade(self);
@@ -1174,6 +1312,8 @@ impl Win {
                 w.refresh_files();
                 w.watch(&path);
                 w.update_titles();
+                add_recent(&path);
+                w.refresh_recent_panel();
                 then(&w);
             }
         });
@@ -1218,6 +1358,39 @@ impl Win {
         } else {
             launcher.open_containing_folder(Some(&self.win), gio::Cancellable::NONE, done);
         }
+    }
+
+    /// Show the recent files over an untitled window until something is
+    /// typed or opened. Typing still goes to the document underneath.
+    fn refresh_recent_panel(&self) {
+        let empty = self.path.borrow().is_none() && self.view.source().is_some_and(|s| s.is_empty());
+        let files: Vec<PathBuf> = if empty { recent_files(None).into_iter().take(recent::SHOW).collect() } else { Vec::new() };
+        if !files.is_empty() && *self.recent_shown.borrow() != files {
+            while let Some(r) = self.recent_list.row_at_index(0) {
+                self.recent_list.remove(&r);
+            }
+            let home = home();
+            for p in &files {
+                let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+                let dir = recent::tilde(p.parent().unwrap_or(p), home.as_deref());
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                let n = gtk::Label::builder().label(name).xalign(0.0).max_width_chars(36).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["name"]).build();
+                let d = gtk::Label::builder()
+                    .label(dir)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .max_width_chars(1)
+                    .ellipsize(gtk::pango::EllipsizeMode::Start)
+                    .css_classes(["dim"])
+                    .build();
+                row.append(&n);
+                row.append(&d);
+                let r = gtk::ListBoxRow::builder().child(&row).focusable(false).build();
+                self.recent_list.append(&r);
+            }
+        }
+        self.recent_panel.set_visible(!files.is_empty());
+        *self.recent_shown.borrow_mut() = files;
     }
 
     fn display_name(&self) -> String {
